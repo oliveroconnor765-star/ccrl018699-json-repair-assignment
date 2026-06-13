@@ -234,6 +234,22 @@ def _normalize_escape_sequence(
             state.string_acc = state.string_acc[:-1] + chr(int(next_chars, 16))
             self.index += 1 + num_chars
             return True, self.get_char_at()
+        if (
+            self.stream_stable
+            and len(next_chars) < num_chars
+            and all(c in "0123456789abcdefABCDEF" for c in next_chars)
+        ):
+            # The stream ended in the middle of a \uXXXX / \xXX escape sequence: every
+            # available character is a hex digit but there aren't enough of them yet.
+            # Drop the incomplete escape (the backslash, the u/x and any partial digits)
+            # so the intermediate result stays stable until the rest of the escape arrives
+            # in the next chunk, mirroring the lone trailing backslash handling.
+            self.log(
+                "While parsing a string in stream mode, we found an incomplete escape sequence at the end of the input, dropping it",
+            )
+            state.string_acc = state.string_acc[:-1]
+            self.index = len(self.json_str)
+            return True, None
     elif char == "„" or char in STRING_DELIMITERS and char != active_rstring_delimiter:
         self.log("Found a delimiter that was escaped but shouldn't be escaped, removing the escape")
         state.string_acc = state.string_acc[:-1] + char

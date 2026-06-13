@@ -260,6 +260,73 @@ def test_stream_stable():
     assert repair_json('{"key": "val\\n123,`key2:value2`"}', stream_stable=True) == '{"key": "val\\n123,`key2:value2`"}'
 
 
+def test_stream_stable_incomplete_strings_and_escapes():
+    # When a streamed chunk ends inside a quoted string or in the middle of an escape
+    # sequence, stream_stable must keep the intermediate result non-destructive: it
+    # must not invent literal characters that disappear once the rest of the chunk
+    # arrives, and the object shape must stay the same.
+
+    # Incomplete plain string (chunk cut before the closing quote): just close it.
+    assert repair_json('{"key": "val', stream_stable=True) == '{"key": "val"}'
+    assert (
+        repair_json('{"messages":[{"role":"assistant","content":"Hello', stream_stable=True)
+        == '{"messages": [{"role": "assistant", "content": "Hello"}]}'
+    )
+
+    # Incomplete escaped character (lone trailing backslash): drop the dangling escape.
+    assert repair_json('{"key": "val\\', stream_stable=True) == '{"key": "val"}'
+    assert repair_json('{"messages":[{"content":"Hello \\', stream_stable=True) == (
+        '{"messages": [{"content": "Hello "}]}'
+    )
+
+    # Incomplete unicode escape (\u with 0-3 of the 4 hex digits, the reported case):
+    # drop the partial escape instead of leaking a literal "\\u..." that would vanish
+    # once the rest of the code point arrives.
+    assert repair_json('{"key": "val\\u', stream_stable=True) == '{"key": "val"}'
+    assert repair_json('{"key": "val\\u4', stream_stable=True) == '{"key": "val"}'
+    assert repair_json('{"key": "val\\u4e', stream_stable=True) == '{"key": "val"}'
+    assert repair_json('{"key": "val\\u4e2', stream_stable=True) == '{"key": "val"}'
+    # Incomplete \xXX hex escape behaves the same way.
+    assert repair_json('{"key": "val\\x', stream_stable=True) == '{"key": "val"}'
+    assert repair_json('{"key": "val\\x4', stream_stable=True) == '{"key": "val"}'
+    # The reported message payload truncated mid \u4 escape stays a clean prefix.
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4',
+        stream_stable=True,
+    ) == '{"messages": [{"role": "assistant", "content": "Hello "}]}'
+
+    # A genuinely malformed escape (non-hex digit) is NOT a truncation, so it must keep
+    # the existing literal behavior because a later chunk cannot turn it into a valid escape.
+    assert repair_json('{"key": "val\\uZ', stream_stable=True) == '{"key": "val\\\\uZ"}'
+
+    # Completed follow-up chunk: the full \u4e2d escape resolves to the non-ASCII
+    # character, both in the encoded JSON and as a decoded object, and the earlier
+    # partial value is a clean prefix of the completed one (non-destructive streaming).
+    completed = '{"messages":[{"role":"assistant","content":"Hello \\u4e2d"}]}'
+    assert (
+        repair_json(completed, stream_stable=True)
+        == '{"messages": [{"role": "assistant", "content": "Hello \\u4e2d"}]}'
+    )
+    assert (
+        repair_json(completed, stream_stable=True, ensure_ascii=False)
+        == '{"messages": [{"role": "assistant", "content": "Hello \u4e2d"}]}'
+    )
+    partial_content = repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4',
+        stream_stable=True,
+        return_objects=True,
+    )["messages"][0]["content"]
+    completed_content = repair_json(completed, stream_stable=True, return_objects=True)["messages"][0]["content"]
+    assert partial_content == "Hello "
+    assert completed_content == "Hello \u4e2d"
+    assert completed_content.startswith(partial_content)
+
+    # The fix must not change non-stream behavior: there the partial escape stays literal.
+    assert repair_json('{"key": "val\\u4', stream_stable=False) == '{"key": "val\\\\u4"}'
+    assert repair_json('{"key": "val\\x4', stream_stable=False) == '{"key": "val\\\\x4"}'
+    assert repair_json('{"key": "val\\u4e2d', stream_stable=False) == '{"key": "val\\u4e2d"}'
+
+
 def test_logging():
     assert repair_json("{}", logging=True) == ({}, [])
     assert repair_json('{"key": "value}', logging=True) == (
