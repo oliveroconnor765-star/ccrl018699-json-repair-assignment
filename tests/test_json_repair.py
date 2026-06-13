@@ -260,6 +260,110 @@ def test_stream_stable():
     assert repair_json('{"key": "val\\n123,`key2:value2`"}', stream_stable=True) == '{"key": "val\\n123,`key2:value2`"}'
 
 
+def test_stream_stable_incomplete_strings():
+    """Regression tests for stream_stable behavior with incomplete strings and escape sequences.
+
+    When stream_stable=True, intermediate repair results should be non-destructive:
+    incomplete escape sequences at the end of the string should be truncated so that
+    the intermediate result is a stable prefix of the eventual completed result.
+    """
+    # Incomplete plain string: the partial text is preserved as-is
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello"}]}
+
+    # Trailing backslash (incomplete escape): stripped for stability
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello "}]}
+
+    # Incomplete unicode escape with 1 hex digit: truncated before the escape
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello "}]}
+
+    # Incomplete unicode escape with 2 hex digits: truncated before the escape
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4e',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello "}]}
+
+    # Incomplete unicode escape with 3 hex digits: truncated before the escape
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4e1',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello "}]}
+
+    # Bare \u with no hex digits: truncated before the escape
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello "}]}
+
+    # Complete unicode escape: resolved correctly
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4e16"}]}',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello \u4e16"}]}
+
+    # Completed follow-up chunk with non-ASCII text: both code points preserved
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4e16\\u754c"}]}',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello \u4e16\u754c"}]}
+
+    # stream_stable=False should be unchanged: incomplete unicode escapes kept as literal text
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4',
+        stream_stable=False,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello \\u4"}]}
+
+    # stream_stable=False: incomplete unicode with 2 hex digits kept as literal text
+    assert repair_json(
+        '{"messages":[{"role":"assistant","content":"Hello \\u4e',
+        stream_stable=False,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"messages": [{"role": "assistant", "content": "Hello \\u4e"}]}
+
+    # Incomplete \x escape with 1 hex digit: truncated before the escape
+    assert repair_json(
+        '{"key": "val\\x4',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"key": "val"}
+
+    # Complete \x escape: resolved correctly
+    assert repair_json(
+        '{"key": "val\\x41"}',
+        stream_stable=True,
+        return_objects=True,
+        skip_json_loads=True,
+    ) == {"key": "valA"}
+
+
 def test_logging():
     assert repair_json("{}", logging=True) == ({}, [])
     assert repair_json('{"key": "value}', logging=True) == (

@@ -234,6 +234,14 @@ def _normalize_escape_sequence(
             state.string_acc = state.string_acc[:-1] + chr(int(next_chars, 16))
             self.index += 1 + num_chars
             return True, self.get_char_at()
+        if (
+            self.stream_stable
+            and len(next_chars) < num_chars
+            and all(c in "0123456789abcdefABCDEF" for c in next_chars)
+        ):
+            self.log("Found an incomplete unicode escape sequence at end of string, stripping for stream stability")
+            state.string_acc = state.string_acc[:-1]
+            return True, None
     elif char == "„" or char in STRING_DELIMITERS and char != active_rstring_delimiter:
         self.log("Found a delimiter that was escaped but shouldn't be escaped, removing the escape")
         state.string_acc = state.string_acc[:-1] + char
